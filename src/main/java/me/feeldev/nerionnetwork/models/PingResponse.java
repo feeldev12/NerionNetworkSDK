@@ -38,6 +38,11 @@ public final class PingResponse {
         return hasCapability("p2p.participants");
     }
 
+    /** Whether the launcher has the stream-event routes ({@code /v1/live/*}). */
+    public boolean supportsLive() {
+        return hasCapability("live");
+    }
+
     public static PingResponse fromJson(String json) {
         JsonObject o = Json.parseObject(json);
         return new PingResponse(o.getInt("apiVersion"), o.getStringList("capabilities").toArray(new String[0]));

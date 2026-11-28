@@ -51,6 +51,12 @@ public final class JsonObject {
         return value == null ? null : as(key, value, Long.class);
     }
 
+    /** {@code null} when the key is missing or null. */
+    public Boolean getOptionalBoolean(String key) {
+        Object value = values.get(key);
+        return value == null ? null : as(key, value, Boolean.class);
+    }
+
     public boolean getBoolean(String key) {
         Object value = require(key);
         return value != null && as(key, value, Boolean.class);
