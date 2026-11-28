@@ -27,11 +27,15 @@ public final class NerionHttp {
     }
 
     public String get(String path) {
+        return get(path, Duration.ofSeconds(10));
+    }
+
+    public String get(String path, Duration timeout) {
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + path))
                 .header("Authorization", "Bearer " + token)
                 .GET()
-                .timeout(Duration.ofSeconds(10))
+                .timeout(timeout)
                 .build();
         return send(req);
     }

@@ -18,6 +18,9 @@ import me.feeldev.nerionnetwork.models.HostMode;
 import me.feeldev.nerionnetwork.models.HostResult;
 import me.feeldev.nerionnetwork.models.InviteInfo;
 import me.feeldev.nerionnetwork.models.JoinResult;
+import me.feeldev.nerionnetwork.models.LiveEvent;
+import me.feeldev.nerionnetwork.models.LiveEvents;
+import me.feeldev.nerionnetwork.models.LiveStatus;
 import me.feeldev.nerionnetwork.models.PingResponse;
 import me.feeldev.nerionnetwork.models.PortsResponse;
 import me.feeldev.nerionnetwork.models.RelayResult;
@@ -37,6 +40,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 /**
@@ -445,6 +449,52 @@ public final class NerionNetworkClient {
             last = status();
         }
         return last;
+    }
+
+    // ======================== LIVE STREAM EVENTS (doc §8.26, §8.27) ========================
+
+    /**
+     * {@code GET /v1/live/status} — the channels the player connected in the launcher (Kick,
+     * Twitch, YouTube, TikTok) and whether they're live. Scope {@code live.read}. Needs a launcher
+     * whose {@link #ping()} {@link PingResponse#supportsLive() supports it}.
+     */
+    public LiveStatus getLiveStatus() {
+        return LiveStatus.fromJson(http().get("/v1/live/status"));
+    }
+
+    /**
+     * {@code GET /v1/live/events} — events newer than {@code after} (a {@link LiveEvent#getSeq()},
+     * or {@link LiveStatus#getLatestSeq()} to start from now). With nothing new yet, waits up to
+     * {@code wait} (at most 25 s) for the next one. Blocking: call it off the game thread.
+     * Scope {@code live.read}. Most mods want {@link #onLiveEvent(Consumer)} instead.
+     */
+    public LiveEvents getLiveEvents(long after, Duration wait) {
+        long seconds = Math.max(0, Math.min(wait.getSeconds(), LiveSubscription.WAIT.getSeconds()));
+        return LiveEvents.fromJson(http().get("/v1/live/events?after=" + Math.max(0, after) + "&wait=" + seconds,
+                Duration.ofSeconds(seconds + 10)));
+    }
+
+    /**
+     * Calls {@code listener} for every event of the player's stream from now on (chat, gifts,
+     * follows, subs…), on a background thread, until you close the returned subscription. It can be
+     * called before the client is connected: it starts listening once it is. Events only reach the
+     * game of the player who connected the channel in the launcher; to act on them on a server,
+     * send them there with your own packet.
+     */
+    public LiveSubscription onLiveEvent(Consumer<LiveEvent> listener) {
+        LiveSubscription subscription = new LiveSubscription(new LiveSubscription.Source() {
+            @Override
+            public LiveStatus status() {
+                return getLiveStatus();
+            }
+
+            @Override
+            public LiveEvents eventsAfter(long after, Duration wait) {
+                return getLiveEvents(after, wait);
+            }
+        }, listener, this::isConnected, LOG);
+        subscription.start();
+        return subscription;
     }
 
     // ======================== SOCIAL (doc §8.14, §8.15) ========================

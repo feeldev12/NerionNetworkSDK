@@ -1,7 +1,8 @@
 # Nerion Network SDK
 
 Java client for the Nerion Launcher's local mod API (`/v1/*`): host a world (P2P, or through the
-relay when P2P can't connect), join with an invite code, invite friends and manage friend requests from your own mod or plugin.
+relay when P2P can't connect), join with an invite code, invite friends, manage friend requests
+and react to the player's live stream (Kick, Twitch, YouTube, TikTok) from your own mod or plugin.
 
 - No dependencies and no Minecraft classes: works in Fabric, Forge and NeoForge mods, Bukkit/Paper
   plugins and plain Java tools. Java 17+.
@@ -17,7 +18,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.github.feeldev12:NerionNetworkSDK:2.0.0'
+    compileOnly 'com.github.feeldev12:NerionNetworkSDK:2.1.0'
 }
 ```
 
@@ -27,8 +28,8 @@ latest. Instances that use NerionP2P or NerionSocial get it by themselves; for y
 instance's creator imports **Nerion Network SDK** from the system mods in the Nerion dashboard.
 Declare it as a dependency:
 
-- Fabric (`fabric.mod.json`): `"depends": { "nerionnetwork": ">=2.0.0" }`
-- NeoForge / Forge (`mods.toml`): a dependency on `modId = "nerionnetwork"` with `versionRange = "[2.0.0,)"` and
+- Fabric (`fabric.mod.json`): `"depends": { "nerionnetwork": ">=2.1.0" }`
+- NeoForge / Forge (`mods.toml`): a dependency on `modId = "nerionnetwork"` with `versionRange = "[2.1.0,)"` and
   `mandatory = true` (Forge rejects a dependency without it)
 
 To try your mod from your IDE, add it to the game you run there too (Loom: `localRuntime`,
@@ -160,6 +161,41 @@ Errors to handle: `isInviteRateLimited()` (3 invites per hour to the same non-fr
 `isPlayerBanned()`, `isInvalidInvitee()`, `isNotTunnelParticipant()`, and `isTunnelBanned()` when
 the host banned you.
 
+## Live stream events
+
+When the player connected their channel in the launcher (**Streaming → En vivo**: Kick, Twitch,
+YouTube or TikTok), your mod gets what happens on their stream — chat, gifts, follows, subs,
+raids, likes, viewers — the same shape for every platform. Needs a launcher with
+`client.ping().supportsLive()`.
+
+```java
+LiveSubscription live = client.onLiveEvent(event -> {
+    // Runs on the SDK's own thread: move to the game thread before touching the world.
+    switch (event.getKind()) {
+        case GIFT -> {
+            LiveGift gift = event.getGift();
+            System.out.println(event.getUser().getName() + " sent " + gift.getCount() + "x " + gift.getName());
+        }
+        case FOLLOW -> System.out.println(event.getUser().getName() + " followed on " + event.getPlatform());
+        case CHAT -> System.out.println(event.getUser().getName() + ": " + event.getMessage());
+        default -> { }
+    }
+});
+
+// on world close / game exit
+live.close();
+```
+
+It starts from now (no replay), waits for the launcher if it isn't connected yet, and retries by
+itself if the launcher stops answering for a moment. `getAmount()` holds the count-like value
+(months, gifted subs, raid viewers, new likes, viewers now, Kick kicks, Twitch bits, Super Chat in
+approximate USD cents); `getUser().getBadges()` says whether the viewer is a moderator,
+subscriber, VIP… `client.getLiveStatus()` lists the connected channels and whether they're live.
+
+Events only reach the game of the streamer, on their PC. To act on them on a server, send them
+there with your own packet, and check on the server who may trigger things. To try your mod
+without going live, the launcher's **En vivo** panel has buttons that send test events.
+
 ## Manage friend requests
 
 ```java
@@ -199,5 +235,5 @@ try {
 ## Forward compatibility
 
 Enum fields on responses (`ConnectionState`, `ConnectionRole`, `ConnectionMode`, `RelayStatus`,
-`ErrorCode`) all have an `UNKNOWN` fallback and never throw on an unrecognized wire value — a
+`ErrorCode`, `LivePlatform`, `LiveEventKind`, `LiveConnectionState`) all have an `UNKNOWN` fallback and never throw on an unrecognized wire value — a
 future launcher version can add new values without breaking apps built on an older SDK version.

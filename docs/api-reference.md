@@ -23,6 +23,8 @@ that server you can, on behalf of the player who launched you:
 - Ask the launcher for a free local port (`/v1/net/free-port`).
 - List the player's **friends** and **invite one to your active session**
   (`/v1/social/friends`, `/v1/social/invite/{friendPlayerAccountId}`).
+- Read the player's **live stream events** (chat, gifts, follows, subs, raids… from Kick, Twitch,
+  YouTube and TikTok) once they connected their channel in the launcher (`/v1/live/*`).
 
 You never talk to the launcher's backend, STUN servers, or the relay server directly — the
 launcher does all of that for you and exposes one simple, versioned, token-authenticated JSON API
@@ -112,10 +114,11 @@ credential file's `apiVersion`, if you want to confirm connectivity.
 | `net.port` | Ask the launcher to find a free local port (`/v1/net/free-port`). |
 | `social.friends.read` | List the caller's friends and friend requests (`/v1/social/friends`, `/v1/social/requests`, `/v1/social/requests/sent`). |
 | `social.friends.invite` | Invite a friend to the caller's currently active play session (`/v1/social/invite/{friendPlayerAccountId}`). |
+| `live.read` | Read the player's stream status and events (`/v1/live/status`, `/v1/live/events`). |
 | `social.friends.write` | Every friend-request/friendship MUTATION: send/accept/reject/cancel a request, remove a friend, toggle favorite (§8.16-§8.20); also finding a player to send a request to (`GET /v1/social/search?q=`, answers `{"players": [{playerAccountId, username, displayName, avatarUrl}]}`). |
 
 Every session issued today carries the full scope set — the `nerion.scopes` line in the credential
-file will list all eight. Still, respect `403 missing_scope` responses rather than assuming a scope
+file will list all nine. Still, respect `403 missing_scope` responses rather than assuming a scope
 you were granted at the start of a session remains granted forever; future launcher versions may
 narrow scopes per-launch (e.g. a server plugin might only ever get `p2p.host`, never `p2p.join`).
 
@@ -202,8 +205,10 @@ No token required.
 
 **Response `200`:**
 ```json
-{ "apiVersion": 1, "capabilities": ["net", "p2p", "social"] }
+{ "apiVersion": 1, "capabilities": ["live", "net", "p2p", "social"] }
 ```
+
+`live` is there on launchers that serve §8.26-§8.27.
 
 ### 8.2 `GET /v1/net/free-port` — scope `net.port`
 
@@ -626,6 +631,102 @@ or by Minecraft account: `{ "uuid": "…", "name": "Steve", "banned": true }`. `
 invited (`player_banned`). It only covers the session: kick/ban them from your game server too.
 **Response `200`:** `{}`. **Errors:** `400 invalid_target` without `playerAccountId` or `uuid`.
 
+### 8.26 `GET /v1/live/status` — scope `live.read` — the player's connected channels
+
+The player connects their channels in the launcher (**Streaming → En vivo**); the launcher keeps
+the connection to each platform itself, no extra tools. Kick, YouTube and TikTok only need the
+channel name; Twitch needs the player's Twitch login, which the launcher handles.
+
+**Response `200`:**
+```json
+{
+  "latestSeq": 41,
+  "connections": [
+    { "platform": "kick", "channel": "ana", "state": "connected", "live": true,
+      "error": null, "retryInSecs": null, "viewers": 120 },
+    { "platform": "youtube", "channel": "@ana", "state": "failed", "live": null,
+      "error": "channel not found", "retryInSecs": null, "viewers": null }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `latestSeq` | `seq` of the newest event so far (`0` = none). Use it as your first `after` (§8.27) to get only what happens from now on. |
+| `platform` | `kick`, `twitch`, `youtube` or `tiktok`. More may come: ignore values you don't know. |
+| `state` | `connecting`, `connected`, `reconnecting` (the launcher retries by itself, `retryInSecs` says when), `stopped`, `failed` (won't retry: channel not found or the login expired). |
+| `live` | Whether the channel is streaming right now; `null` until the launcher knows. |
+| `error` | Human-readable reason while `reconnecting`/`failed`. Don't parse it. |
+| `viewers` | Concurrent viewers while live, refreshed about once a minute. |
+
+`connections` is empty when the player hasn't connected any channel.
+
+### 8.27 `GET /v1/live/events?after=<seq>&wait=<seconds>` — scope `live.read` — stream events (long-poll)
+
+Returns every event with `seq` greater than `after`, oldest first. When there is none yet, the
+request waits up to `wait` seconds (default `0`, max `25`) for the next one and answers as soon as
+it arrives, or with an empty list when the wait ends. Loop on it: pass the last event's `seq` as
+the next `after`. Give the HTTP request a timeout longer than `wait`, and don't run it on the game
+thread.
+
+The launcher keeps the last 500 events. `seq` is strictly increasing across platforms, and the
+same event is never delivered twice.
+
+**Response `200`:**
+```json
+{
+  "events": [
+    { "seq": 42, "id": "tiktok-7301…", "platform": "tiktok", "kind": "gift",
+      "user": { "id": "6890…", "name": "Ana", "avatar": "https://…", "badges": ["subscriber"] },
+      "amount": null,
+      "gift": { "id": "5655", "name": "Rose", "count": 5, "value": 1 },
+      "message": null, "title": null, "rawType": "WebcastGiftMessage", "at": 1764000000000 }
+  ],
+  "latestSeq": 42
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `seq` | Position in the feed (see above). |
+| `id` | Stable event id: the platform's own when it has one. |
+| `platform` | As in §8.26. |
+| `kind` | What happened, the same for every platform (table below). More may come: ignore kinds you don't know. |
+| `user` | The viewer: `id` (platform id, may be `null`), `name` (platform display name, not a Minecraft name), `avatar`, `badges`. `null` for events without a viewer (`viewers`, `live_start`…). |
+| `badges` | Normalized across platforms: `broadcaster`, `moderator`, `vip`, `subscriber` (YouTube members too), `founder` (also listed as `subscriber`), `verified`. Omitted when there are none. |
+| `amount` | The count-like value of the event, see the table below. `null` when it doesn't apply. |
+| `gift` | For `gift`: `name` as the platform shows it, `count` sent at once, `value` per unit in the platform's currency (TikTok diamonds, Kick kicks) when known, `id` the platform's gift id. |
+| `message` | Chat text, or the message attached to a gift, sub or Super Chat. |
+| `title` | Reward name, the Super Chat price as shown ("$5.00"), or the stream title. |
+| `rawType` | The platform's own event name, for platform-specific handling. |
+| `at` | Unix milliseconds when the launcher received it. |
+
+| `kind` | When | `amount` |
+|---|---|---|
+| `chat` | A chat message. | — |
+| `gift` | TikTok gift (one event per finished streak), Kick kicks, Twitch bits, YouTube Super Chat / Super Sticker / Jewels. | Kicks, bits, or a Super Chat in approximate USD cents. |
+| `follow` | A new follower. | — |
+| `sub` | A subscription or YouTube membership. | Months, when known. |
+| `gift_sub` | Gifted subscriptions or memberships. | How many. |
+| `raid` | Another channel raided this one. | Viewers brought. |
+| `like` | Likes (TikTok, YouTube). | New likes since the last `like` event. |
+| `reward` | Channel-points reward redeemed. | — |
+| `share` | The stream was shared (TikTok). | — |
+| `join` | A viewer entered (TikTok). | — |
+| `live_start` / `live_end` | The stream started or ended. | — |
+| `viewers` | Concurrent viewers changed (about once a minute). | Viewers now. |
+
+Not every platform sends every kind. Kick follows only arrive when the player also linked Kick
+for the live in the launcher; Twitch bits, subs and rewards need an affiliate or partner channel.
+
+**Who receives the events.** Only the game launched by the player who connected the channel, on
+their PC. A mod that acts on the world from the server side (dedicated server, or a friend's
+world) has to send them there itself, e.g. with its own client→server packet, and should check on
+the server that the sender is allowed to trigger things.
+
+**Testing without being live:** the launcher's **Streaming → En vivo** panel has buttons that send
+test events (follow, gift, sub…) through this same feed.
+
 ## 9. Example: a client mod's typical hosting flow
 
 ```
@@ -689,6 +790,16 @@ Any player of the session:
    → 200 {}
 5. GET  {launcherApiUrl}/v1/social/requests/sent  → confirm it shows up, or
    POST {launcherApiUrl}/v1/social/requests/{requestId}/cancel  to withdraw it
+```
+
+## 10.7. Example: reacting to stream events
+
+```
+1. GET {launcherApiUrl}/v1/live/status  → after = latestSeq
+2. loop (off the game thread):
+     GET {launcherApiUrl}/v1/live/events?after={after}&wait=25   (HTTP timeout ≥ 35 s)
+     for each event: handle it on the game thread; after = event.seq
+     on a network error: wait a few seconds and continue
 ```
 
 ## 11. Cross-loader parity
